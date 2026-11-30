@@ -1,0 +1,724 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.c
+  * @brief          : Main program body
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+#include "dma.h"
+#include "spi.h"
+#include "tim.h"
+#include "usart.h"
+#include "gpio.h"
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "stdio.h"
+#include "stdlib.h"
+#include <stdbool.h>
+#include "string.h"
+#include "arm_math.h"
+#include "ds18b20.h"
+#include "st7735.h"
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+typedef enum{
+
+	SENSOR_CONVIRTIENDO = 0,
+	SENSOR_LEYENDO = 1,
+	SENSOR_REPOSO = 2
+
+}sensor_state_t;
+
+static sensor_state_t sensor_state = SENSOR_REPOSO;
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+
+/* --- Tiempos --- */
+#define PERIODO_MUESTREO_MS 1000
+#define FILTRO_ANTIRREBOTE_MS 300
+
+/* --- Sensor  --- */
+#define TEMP_ENCENDIDO_SENSOR 85.0f
+#define TEMP_INVALIDA_CERO 0.0f
+
+/* --- Filtros  --- */
+#define ALPHA_FILTRO_PI 0.33f
+#define ALPHA_FILTRO_TEMP_D 0.65f
+#define ALPHA_FILTRO_DT 0.40f
+
+/* --- Controlador --- */
+#define KP_INIT 8.0f
+#define KI_INIT 0.06f
+#define KD_INIT 125.0f
+/*-----------------------------------*/
+#define BANDA_INTEGRACION 12.0f
+#define MAX_PWM_INTEGRAL 40.0f
+#define PWM_MAX 100.0f
+#define PWM_MIN 0.0f
+#define PWM_CUENTAS_POR_PORCENTAJE 100u
+/*-----------------------------------*/
+
+/* --- Display ST7735: posiciones en pixeles --- */
+/* Filas (Y) */
+#define UI_TITLE_Y            5    /* titulo "Monitor de control"   */
+#define UI_SEPARATOR_Y       16    /* linea amarilla bajo el titulo */
+#define UI_LABEL_TEMP_Y      26    /* etiqueta "Temperatura:"       */
+#define UI_VALUE_TEMP_Y      49    /* valor de temperatura          */
+#define UI_LABEL_TARGET_Y    73    /* etiqueta "Objetivo:"          */
+#define UI_VALUE_TARGET_Y    93    /* valor de temperatura objetivo */
+#define UI_STATUS_Y         115    /* linea de estado On/Off        */
+
+/* Columnas (X) */
+#define UI_LEFT_X             0    /* etiquetas y estado            */
+#define UI_TITLE_X           15    /* titulo                        */
+#define UI_VALUE_X           33    /* valores numericos             */
+#define UI_UNIT_MARK_X      110    /* marca de la unidad            */
+#define UI_UNIT_CHAR_X      112    /* letra "C"                     */
+
+/* Tamanos */
+#define UI_SEPARATOR_H        1    /* grosor de la linea separadora */
+#define UI_UNIT_MARK_W        3    /* ancho de la marca de unidad   */
+#define UI_UNIT_MARK_H        2    /* alto de la marca de unidad    */
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
+
+/* USER CODE BEGIN PV */
+ds18b20_t ds18_sensor;
+
+char screen_buffer[64];
+char txt_tempC[32];
+char txt_targetT[32];
+char txt_ctrl_state[32];
+
+char pc_buffer[64];
+char hc05_tx_buffer[64];
+
+extern DMA_HandleTypeDef hdma_usart3_rx;
+uint8_t hc05_rx_buffer[32];
+
+volatile bool telemetria_libre = true;			// Estado del canal de comunicacion de la telemetria
+volatile bool ow_operacion_completa = false;	// El driver del sensor terminó una operacion
+bool primera_medicion_valida = false;			// Estado de la primera medicion valida
+
+volatile float32_t temperatura_objetivo = 0.0f;		// Temperatura objetivo
+volatile float32_t temperatura_actual = 0.0f;		// Temperatura actual
+volatile float32_t temperatura_filtrada;			// Temperatura filtrada
+
+volatile bool sistema_activo = false;	// El boton azul habilita el control, la telemetria y la pantalla
+
+// Parametros del controlador
+float32_t Kp = KP_INIT;
+float32_t Ki = KI_INIT;
+float32_t Kd = KD_INIT;
+
+volatile float32_t integral_acumulada = 0.0f;
+float32_t temperatura_para_derivar_anterior = 0.0f;
+float32_t temperatura_para_derivar = 0.0f;
+float32_t dt_filtrado = 0.0f;
+float32_t pwm_aplicado = 0.0f;
+/* USER CODE END PV */
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+/* USER CODE BEGIN PFP */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim);
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size);
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart);
+void enviar_telemetria_bt_y_pc(float32_t temperatura);
+void ds18_done_cb(ow_err_t error);
+
+static void iniciar_display();
+static void iniciar_sensor(ds18b20_t *sensor);
+static void tarea_boton(uint32_t tiempo_actual);
+static bool tarea_sensor(uint32_t tiempo_actual);
+static void procesar_muestra(void);
+static void tarea_control(void);
+static void tarea_pantalla(void);
+static void controlador_reset(void);
+static void calentador_set_pwm(float32_t pwm);
+
+/* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+/* USER CODE END 0 */
+
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
+
+  /* USER CODE BEGIN 1 */
+
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_TIM6_Init();
+  MX_USART2_UART_Init();
+  MX_SPI2_Init();
+  MX_TIM2_Init();
+  MX_TIM14_Init();
+  MX_USART3_UART_Init();
+  /* USER CODE BEGIN 2 */
+
+  iniciar_display();
+  iniciar_sensor(&ds18_sensor);
+
+  /* USER CODE END 2 */
+
+  /* Initialize leds */
+  BSP_LED_Init(LED2);
+
+  /* Initialize User push-button without interrupt mode. */
+  BSP_PB_Init(BUTTON_USER, BUTTON_MODE_GPIO);
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
+
+  __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, 0); // Calentador apagado por defecto
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);	// Habilitar la acción de control por PWM
+
+  HAL_UARTEx_ReceiveToIdle_DMA(&huart3, (uint8_t*)hc05_rx_buffer, sizeof(hc05_rx_buffer)); // Habilitar recepcion de entrada del usuario por bluetooth
+  __HAL_DMA_DISABLE_IT(&hdma_usart3_rx, DMA_IT_HT); // Desactivar interrupción del DMA para transferencias a la mitad
+
+  while (1)
+  {
+	  uint32_t tiempo_actual = HAL_GetTick();	// Obtener el tiempo actual
+
+	  tarea_boton(tiempo_actual);	// Comprobar si se presionó el botón de habilitación
+
+	  // Comprobar si el sensor
+	  if(tarea_sensor(tiempo_actual) && primera_medicion_valida){
+
+		  tarea_control();
+		  tarea_pantalla();
+		  HAL_GPIO_TogglePin(LED2_GPIO_PORT, LED2_PIN);
+		  enviar_telemetria_bt_y_pc(temperatura_filtrada);
+	  }
+
+    /* USER CODE END WHILE */
+
+    /* USER CODE BEGIN 3 */
+  }
+  /* USER CODE END 3 */
+}
+
+/**
+  * @brief System Clock Configuration
+  * @retval None
+  */
+void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  /** Configure the main internal regulator output voltage
+  */
+  __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+  /** Initializes the RCC Oscillators according to the specified parameters
+  * in the RCC_OscInitTypeDef structure.
+  */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLN = 180;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+  RCC_OscInitStruct.PLL.PLLQ = 2;
+  RCC_OscInitStruct.PLL.PLLR = 2;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Activate the Over-Drive mode
+  */
+  if (HAL_PWREx_EnableOverDrive() != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Initializes the CPU, AHB and APB buses clocks
+  */
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/* USER CODE BEGIN 4 */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){
+
+	if(htim->Instance == TIM6){
+		ow_callback(&ds18_sensor.ow);
+	}
+}
+
+void ds18_done_cb(ow_err_t error){
+
+	if(error == OW_ERR_NONE){
+
+		ow_operacion_completa = true;
+	}
+}
+
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size){
+
+	if(huart->Instance == USART3){
+
+		if(hc05_rx_buffer[0] == 'N' && !sistema_activo){
+
+			controlador_reset();
+			sistema_activo = true;
+
+		}else if(hc05_rx_buffer[0] == 'F' && sistema_activo){
+
+			sistema_activo = false;
+			temperatura_objetivo = 0.0f;
+			calentador_set_pwm(PWM_MIN);
+		}
+
+		if(hc05_rx_buffer[0] == 'S'){
+
+			char* endptr;
+
+			float32_t valor_extraido = (float32_t)strtof((char*)&hc05_rx_buffer[1], &endptr);
+
+			if(endptr != (char*)&hc05_rx_buffer[1]){
+
+				temperatura_objetivo = valor_extraido;
+				integral_acumulada = 0.0f;
+			}
+		}
+
+		memset(hc05_rx_buffer, 0, sizeof(hc05_rx_buffer));
+		HAL_UARTEx_ReceiveToIdle_DMA(&huart3, hc05_rx_buffer, sizeof(hc05_rx_buffer));
+		__HAL_DMA_DISABLE_IT(&hdma_usart3_rx, DMA_IT_HT);
+	}
+}
+
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart){
+
+	// Cualquiera de los dos canales libera el envio del proximo periodo
+	if(huart->Instance == USART2 || huart->Instance == USART3){
+
+		telemetria_libre = true;
+	}
+}
+
+void enviar_telemetria_bt_y_pc(float32_t temperatura){
+
+	// Enviar solo durante un ensayo y con una primera medicion valida
+	if (!(primera_medicion_valida && sistema_activo)) {
+		return;
+	}
+
+	// Una transmision por periodo: esperar a que termine la anterior
+	if (!telemetria_libre) {
+		return;
+	}
+
+	telemetria_libre = false;
+
+	bool transmitiendo = false;
+
+	if (huart2.gState == HAL_UART_STATE_READY) {
+
+		int len = snprintf(pc_buffer, sizeof(pc_buffer), "%.2f\n", temperatura);
+
+		if (len > 0) {
+
+			HAL_UART_Transmit_DMA(&huart2, (uint8_t*)pc_buffer, (uint16_t)len);
+			transmitiendo = true;
+		}
+	}
+
+	if (huart3.gState == HAL_UART_STATE_READY) {
+
+		int len = snprintf(hc05_tx_buffer, sizeof(hc05_tx_buffer),
+				"*T%.2f\n*O%.2f\n", temperatura, temperatura_objetivo);
+
+		if (len > 0) {
+
+			HAL_UART_Transmit_DMA(&huart3, (uint8_t*)hc05_tx_buffer, (uint16_t)len);
+			transmitiendo = true;
+		}
+	}
+
+	// Si ningun canal transmite se libera el canal de datos
+	if (!transmitiendo) {
+		telemetria_libre = true;
+	}
+}
+
+static void iniciar_display(){
+
+	snprintf(screen_buffer, sizeof(screen_buffer), "Monitor de control");
+
+	ST7735_Init();
+	ST7735_FillScreenFast(ST7735_BLACK);
+	ST7735_WriteString(UI_TITLE_X, UI_TITLE_Y, screen_buffer, Font_7x10, ST7735_WHITE, ST7735_BLACK);
+	ST7735_FillRectangleFast(UI_LEFT_X, UI_SEPARATOR_Y, ST7735_WIDTH, UI_SEPARATOR_H, ST7735_YELLOW);
+
+	ST7735_WriteString(UI_LEFT_X, UI_LABEL_TEMP_Y, "Temperatura:", Font_11x18, ST7735_CYAN, ST7735_BLACK);
+	ST7735_FillRectangleFast(UI_UNIT_MARK_X, UI_VALUE_TEMP_Y, UI_UNIT_MARK_W, UI_UNIT_MARK_H, ST7735_YELLOW);
+	ST7735_WriteString(UI_UNIT_CHAR_X, UI_VALUE_TEMP_Y, "C", Font_11x18, ST7735_CYAN, ST7735_BLACK);
+
+	ST7735_WriteString(UI_LEFT_X, UI_LABEL_TARGET_Y, "Objetivo:", Font_11x18, ST7735_YELLOW, ST7735_BLACK);
+	ST7735_FillRectangleFast(UI_UNIT_MARK_X, UI_VALUE_TARGET_Y, UI_UNIT_MARK_W, UI_UNIT_MARK_H, ST7735_YELLOW);
+	ST7735_WriteString(UI_UNIT_CHAR_X, UI_VALUE_TARGET_Y, "C", Font_11x18, ST7735_YELLOW, ST7735_BLACK);
+}
+
+static void iniciar_sensor(ds18b20_t *sensor){
+
+	ow_init_t ow_init_struct = {
+			.tim_handle = &htim6,
+			.gpio = GPIOB,
+			.pin = GPIO_PIN_15,
+			.tim_cb = NULL,
+			.done_cb = ds18_done_cb,
+			.rom_id_filter = 0
+	};
+
+	HAL_TIM_Base_Start_IT(&htim6);
+	ds18b20_init(sensor, &ow_init_struct);
+	ds18b20_update_rom_id(sensor);
+	while (ds18b20_is_busy(sensor));
+
+	// Configuracion de resolucion
+	ds18b20_config_t ds18_conf = {
+			.alarm_high = 85,
+			.alarm_low = -5,
+			.cnv_bit = DS18B20_CNV_BIT_12
+	};
+
+	ds18b20_conf(sensor, &ds18_conf);
+	while (ds18b20_is_busy(sensor));
+}
+
+static void tarea_boton(uint32_t tiempo_actual)
+{
+	static uint32_t ultima_pulsacion = 0;	// antirrebote
+
+	if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) != GPIO_PIN_RESET) {
+		return;
+	}
+
+	if ((tiempo_actual - ultima_pulsacion) <= FILTRO_ANTIRREBOTE_MS) {
+		return;
+	}
+
+	ultima_pulsacion = tiempo_actual;
+
+	if (!sistema_activo) {
+
+		controlador_reset();
+		sistema_activo = true;
+
+	} else {
+
+		sistema_activo = false;
+		temperatura_objetivo = 0.0f;
+		calentador_set_pwm(PWM_MIN);
+	}
+}
+
+static bool tarea_sensor(uint32_t tiempo_actual){
+
+	static uint32_t tiempo_ultima_conversion = 0;
+
+	// Pedir una conversion por periodo de muestreo si el bus esta libre
+	if (tiempo_actual - tiempo_ultima_conversion >= PERIODO_MUESTREO_MS) {
+
+		tiempo_ultima_conversion = tiempo_actual;
+
+		if (!ds18b20_is_busy(&ds18_sensor)) {
+
+			ds18b20_cnv(&ds18_sensor);
+			sensor_state = SENSOR_CONVIRTIENDO;
+		}
+	}
+
+	// Conversion terminada: leer la conversion de la memoria del sensor
+	if (sensor_state == SENSOR_CONVIRTIENDO
+			&& ds18b20_is_cnv_done(&ds18_sensor)
+			&& !ds18b20_is_busy(&ds18_sensor)) {
+
+		ow_operacion_completa = 0;	// descartar el aviso de la conversion
+		ds18b20_req_read(&ds18_sensor, 0);
+		sensor_state = SENSOR_LEYENDO;
+	}
+
+	// Lectura terminada: procesar la muestra
+	if (ow_operacion_completa) {
+
+		ow_operacion_completa = 0;
+
+		if (sensor_state == SENSOR_LEYENDO) {
+
+			procesar_muestra();
+			sensor_state = SENSOR_REPOSO;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* =====================================================
+ * Lectura del sensor y filtrado
+ * ===================================================== */
+static void procesar_muestra(void)
+{
+	int16_t temperatura_cruda = ds18b20_read_c(&ds18_sensor);
+	temperatura_actual = (float32_t)temperatura_cruda / 100.0f;
+
+	// Primera lectura valida
+	if (primera_medicion_valida == 0) {
+
+		if (temperatura_actual != TEMP_ENCENDIDO_SENSOR
+				&& temperatura_actual != TEMP_INVALIDA_CERO) {
+
+			temperatura_filtrada = temperatura_actual;
+			temperatura_para_derivar = temperatura_actual;
+			temperatura_para_derivar_anterior = temperatura_actual;
+			primera_medicion_valida = 1;
+		}
+
+	} else {
+
+		// Filtro de la temperatura para el PI y el display
+		temperatura_filtrada = ALPHA_FILTRO_PI * temperatura_actual
+				+ (1.0f - ALPHA_FILTRO_PI) * temperatura_filtrada;
+	}
+
+	// Filtro de la temperatura que alimenta la accion derivativa
+	temperatura_para_derivar = ALPHA_FILTRO_TEMP_D * temperatura_actual
+			+ (1.0f - ALPHA_FILTRO_TEMP_D) * temperatura_para_derivar;
+}
+
+/* =====================================================
+ * Controlador PI-D
+ * ===================================================== */
+static void controlador_reset(void)
+{
+	integral_acumulada = 0.0f;
+	dt_filtrado = 0.0f;
+	temperatura_para_derivar = temperatura_actual;
+	temperatura_para_derivar_anterior = temperatura_para_derivar;
+}
+
+static void tarea_control(void)
+{
+	if (!sistema_activo) {
+
+		calentador_set_pwm(PWM_MIN);
+		return;
+	}
+
+	// Calculo del error
+	float32_t error = temperatura_objetivo - temperatura_filtrada;
+
+	// Accion proporcional
+	float32_t P = Kp * error;
+
+
+	/* ---------------------------------
+	 * Accion derivativa sobre la medida
+	 * ---------------------------------*/
+	// Pendiente de la temperatura en el último periodo de muestreo
+	float32_t dt_crudo = temperatura_para_derivar - temperatura_para_derivar_anterior;
+
+	// Filtrado de la pendiente para reducir el ruido amplificado por Kd
+	dt_filtrado = ALPHA_FILTRO_DT * dt_crudo + (1.0f - ALPHA_FILTRO_DT) * dt_filtrado;
+
+	temperatura_para_derivar_anterior = temperatura_para_derivar;
+	float32_t D = Kd * dt_filtrado;
+
+	// Accion integral con banda de integracion
+	float32_t integral_candidata = integral_acumulada;
+
+	if (fabsf(error) < BANDA_INTEGRACION) {
+		integral_candidata += error;
+	}
+
+	// Limitar la contribucion integral maxima
+	float32_t max_integral = MAX_PWM_INTEGRAL / Ki;
+
+	if (integral_candidata > max_integral) {
+		integral_candidata = max_integral;
+	} else if (integral_candidata < 0.0f) {
+		integral_candidata = 0.0f;
+	}
+
+	float32_t I = Ki * integral_candidata;
+	float32_t control_pwm = P + I - D;
+
+	/* --------------------------------------
+	 * Saturacion con anti-windup condicional
+	 *
+	 * -Limitar la señal de control
+	 *  pwm a los limites fisicos del actuador, 0 a 100 %.
+	 *
+	 * -Se decide si el incremento del integrador
+	 *  se confirma o se descarta. Solo se confirma cuando
+	 *  no empuja la salida mas alla de la saturacion.
+	 *
+	 * -El integrador nunca acumula error mientras el
+	 *  actuador esta saturado
+	 */
+	if (control_pwm >= PWM_MAX) {
+
+		control_pwm = PWM_MAX;
+
+		if (error < 0.0f) {
+			integral_acumulada = integral_candidata;
+		}
+
+	} else if (control_pwm <= PWM_MIN) {
+
+		control_pwm = PWM_MIN;
+
+		if (error > 0.0f) {
+			integral_acumulada = integral_candidata;
+		}
+
+	} else {
+
+		integral_acumulada = integral_candidata;
+	}
+
+	calentador_set_pwm(control_pwm);
+}
+
+/* =====================================================
+ * Salida de potencia al calentador
+ * ===================================================== */
+static void calentador_set_pwm(float32_t pwm)
+{
+	if (pwm < PWM_MIN) {
+		pwm = PWM_MIN;
+	} else if (pwm > PWM_MAX) {
+		pwm = PWM_MAX;
+	}
+
+	pwm_aplicado = pwm;
+
+	__HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1,
+			(uint32_t)(pwm * PWM_CUENTAS_POR_PORCENTAJE));
+}
+
+/* =====================================================
+ * Interfaz: pantalla
+ * ===================================================== */
+static void tarea_pantalla(void)
+{
+	snprintf(txt_tempC, sizeof(txt_tempC), "%.2f ", temperatura_filtrada);
+	snprintf(txt_targetT, sizeof(txt_targetT), "%.2f", temperatura_objetivo);
+
+	if (sistema_activo) {
+
+		snprintf(txt_ctrl_state, sizeof(txt_ctrl_state), "On(PWM: %.2f)           ", pwm_aplicado);
+		ST7735_WriteString(UI_LEFT_X, UI_STATUS_Y, txt_ctrl_state,
+				Font_7x10, ST7735_GREEN, ST7735_BLACK);
+
+	} else {
+
+		snprintf(txt_ctrl_state, sizeof(txt_ctrl_state), "Off            ");
+		ST7735_WriteString(UI_LEFT_X, UI_STATUS_Y, txt_ctrl_state,
+				Font_7x10, ST7735_RED, ST7735_BLACK);
+	}
+
+	ST7735_WriteString(UI_VALUE_X, UI_VALUE_TEMP_Y, txt_tempC,
+			Font_11x18, ST7735_WHITE, ST7735_BLACK);
+	ST7735_WriteString(UI_VALUE_X, UI_VALUE_TARGET_Y, txt_targetT,
+			Font_11x18, ST7735_WHITE, ST7735_BLACK);
+}
+/* USER CODE END 4 */
+
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  /* User can add his own implementation to report the HAL error return state */
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+#ifdef USE_FULL_ASSERT
+/**
+  * @brief  Reports the name of the source file and the source line number
+  *         where the assert_param error has occurred.
+  * @param  file: pointer to the source file name
+  * @param  line: assert_param error line source number
+  * @retval None
+  */
+void assert_failed(uint8_t *file, uint32_t line)
+{
+  /* USER CODE BEGIN 6 */
+  /* User can add his own implementation to report the file name and line number,
+     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+  /* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */
