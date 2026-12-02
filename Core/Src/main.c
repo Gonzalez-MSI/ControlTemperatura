@@ -318,6 +318,17 @@ void ds18_done_cb(ow_err_t error){
 	}
 }
 
+/**
+ * @brief Analiza los mensajes recibidos por bluetooth para encender/apagar
+ * el sistema y/o actualizar el valor de temperatura objetivo.
+ *
+ * - Si se recibe una 'N', se reincia el controlador y se activa el sistema
+ *
+ * - Si se recibe una 'F', se desactiva el sistema
+ *
+ * - Si se recibe una 'S' seguida de un numero (e.g. S60), se extrae el valor numerico
+ * y se actualiza el valor objetivo del controlador.
+ */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size){
 
 	if(huart->Instance == USART3){
@@ -342,7 +353,19 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size){
 
 			if(endptr != (char*)&hc05_rx_buffer[1]){
 
-				temperatura_objetivo = valor_extraido;
+				if(valor_extraido < 0.0f){
+
+					temperatura_objetivo = 0.00f;
+
+				}else if(valor_extraido > 90.0f){
+
+					temperatura_objetivo = 90.00f;
+
+				}else{
+
+					temperatura_objetivo = valor_extraido;
+				}
+
 				integral_acumulada = 0.0f;
 			}
 		}
@@ -353,6 +376,9 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size){
 	}
 }
 
+/**
+ * @brief Comprueba si cualquiera de los dos canales de telemetría está libre
+ */
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart){
 
 	// Cualquiera de los dos canales libera el envio del proximo periodo
@@ -362,9 +388,24 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart){
 	}
 }
 
+/**
+ * @brief Gestiona la telemetría entre la computadora y el bluetooth
+ *
+ * - Comprueba si el sistema está activo y si se ha realizado una medición válida
+ * para comenzar a transmitir
+ *
+ * - Comprueba si la vía de transmisión de la telemetría está disponible
+ *
+ * - Si la telemetría está libre, envía el valor actual de temperatura
+ * por el puerto serial a la computadora.
+ *
+ * - Si la telemetría está libre, envía el valor actual de temperatura y el
+ * valor objetivo registrado, a través del puerto serial correspondiente
+ * al bluetooth.
+ */
 void enviar_telemetria_bt_y_pc(float32_t temperatura){
 
-	// Enviar solo durante un ensayo y con una primera medicion valida
+	// Enviar solo si el sistema está activo y con una primera medicion valida
 	if (!(primera_medicion_valida && sistema_activo)) {
 		return;
 	}
@@ -378,6 +419,7 @@ void enviar_telemetria_bt_y_pc(float32_t temperatura){
 
 	bool transmitiendo = false;
 
+	// Telemetría pc
 	if (huart2.gState == HAL_UART_STATE_READY) {
 
 		int len = snprintf(pc_buffer, sizeof(pc_buffer), "%.2f\n", temperatura);
@@ -389,6 +431,7 @@ void enviar_telemetria_bt_y_pc(float32_t temperatura){
 		}
 	}
 
+	// Telemetría bluetooth
 	if (huart3.gState == HAL_UART_STATE_READY) {
 
 		int len = snprintf(hc05_tx_buffer, sizeof(hc05_tx_buffer),
@@ -407,6 +450,10 @@ void enviar_telemetria_bt_y_pc(float32_t temperatura){
 	}
 }
 
+/**
+ * @brief Dibuja los elementos estáticos de la interfaz gráfica
+ *
+ */
 static void iniciar_display(){
 
 	snprintf(screen_buffer, sizeof(screen_buffer), "Monitor de control");
@@ -663,9 +710,11 @@ static void controlador_reset(void)
  *
  * - Calcula la señal de control como control = P + I - D
  *
- * - Implementa la lógica para mantener el la señal de control dentro de los
- * límites físicos del PWM (0 a 100%) y evitar que se acumule el error integral
+ * - Implementa la lógica para comprobar si la señal de control está dentro de los
+ * límites físicos del PWM (0 a 100%) y evita que se acumule el error integral
  * cuando el actuador está saturado.
+ *
+ * - Aplica la señal de control
  */
 static void tarea_control(void)
 {
@@ -732,14 +781,14 @@ static void tarea_control(void)
 	/* --------------------------------------
 	 * Lógica de anti-saturación del actuador
 	 *
-	 * -Limitar la señal de control
+	 * - Limitar la señal de control
 	 *  pwm a los limites fisicos del actuador, 0 a 100 %.
 	 *
-	 * -Se decide si el incremento del integrador
+	 * - Se decide si el incremento del integrador
 	 *  se confirma o se descarta. Solo se confirma cuando
 	 *  no empuja la salida mas alla de la saturacion.
 	 *
-	 * -El integrador nunca acumula error mientras el
+	 * - El integrador nunca acumula error mientras el
 	 *  actuador esta saturado
 	 */
 	if (control_pwm >= PWM_MAX) {
@@ -766,9 +815,18 @@ static void tarea_control(void)
 	calentador_set_pwm(control_pwm);
 }
 
-/* =====================================================
- * Salida de potencia al calentador
- * ===================================================== */
+/**
+ * @brief Actualiza el valor del ciclo de trabajo del PWM para
+ * la señal de control
+ *
+ * - Comprueba si el PWM se encuentra dentro de los límites físicos
+ * y lo acota en caso de que no lo esté.
+ *
+ * - Almacena el valor del pwm aplicado para posteriormente mostrarlo
+ * en la pantalla.
+ *
+ * - Actualiza la salida del PWM con el nuevo valor de la señal de control.
+ */
 static void calentador_set_pwm(float32_t pwm){
 
 
@@ -784,9 +842,14 @@ static void calentador_set_pwm(float32_t pwm){
 			(uint32_t)(pwm * PWM_CUENTAS_POR_PORCENTAJE));
 }
 
-/* =====================================================
- * Interfaz: pantalla
- * ===================================================== */
+/**
+ * @brief Actualiza el valor de temperatura actual y el valor objetivo en la pantalla
+ *
+ * Muestra si el sistema está apagado o si está encendido junto al valor del PWM
+ * aplicado en el momento.
+ *
+ * Actualiza los valores de temperatura en la pantalla
+ */
 static void tarea_pantalla(void)
 {
 	snprintf(txt_tempC, sizeof(txt_tempC), "%.2f ", temperatura_filtrada);
