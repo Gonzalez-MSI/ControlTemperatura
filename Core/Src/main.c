@@ -578,10 +578,10 @@ static void tarea_control(void)
 	// Accion proporcional
 	float32_t P = Kp * error;
 
-
-	/* ---------------------------------
-	 * Accion derivativa sobre la medida
-	 * ---------------------------------*/
+	// Acción derivativa sobre la medida
+	/*
+	 *
+	 */
 	// Pendiente de la temperatura en el último periodo de muestreo
 	float32_t dt_crudo = temperatura_para_derivar - temperatura_para_derivar_anterior;
 
@@ -592,15 +592,37 @@ static void tarea_control(void)
 	float32_t D = Kd * dt_filtrado;
 
 	// Accion integral con banda de integracion
+	/*
+	 * Para asegurarse que la acción integral no acumule
+	 * error de manera masiva desde que se selecciona una
+	 * temperatura objetivo, se delimitó su acción para que solo
+	 * comience a acumular el error cuando se encuentra dentro de una
+	 * banda cercana al objetivo.
+	 *
+	 * Se seleccionó una banda de 12°C ya que en este punto se logró
+	 * reducir el sobreimpulso al mínimo deseado sin comprometer la
+	 * velocidad de respuesta del sistema. Si se aumenta el ancho de la
+	 * banda, el sobreimpulso aumenta y el tiempo de subida disminuye,
+	 * si se reduce el ancho de la banda, el sobreimpulso disminuye pero
+	 * el sistema se vuelve más lento.
+	 */
 	float32_t integral_candidata = integral_acumulada;
-
 	if (fabsf(error) < BANDA_INTEGRACION) {
 		integral_candidata += error;
 	}
 
 	// Limitar la contribucion integral maxima
+	/*
+	 * Para evitar que el error acumulado por la acción integral
+	 * provoque un sobreimpulso indeseado en la respuesta,
+	 * se limitó el PWM que puede aportar a la señal de control.
+	 *
+	 * Se seleccionó un PWM de 40% en realación al PWM que necesita
+	 * el calentador para mantener una temperatura de 60°C en
+	 * estado estable, el cual se encontraba entre 20% y 30%, por lo
+	 * que se añadió un margen de +10% respecto de este.
+	 *  */
 	float32_t max_integral = MAX_PWM_INTEGRAL / Ki;
-
 	if (integral_candidata > max_integral) {
 		integral_candidata = max_integral;
 	} else if (integral_candidata < 0.0f) {
@@ -611,7 +633,7 @@ static void tarea_control(void)
 	float32_t control_pwm = P + I - D;
 
 	/* --------------------------------------
-	 * Saturacion con anti-windup condicional
+	 * Mecanismo de anti-saturación del actuador
 	 *
 	 * -Limitar la señal de control
 	 *  pwm a los limites fisicos del actuador, 0 a 100 %.
@@ -650,8 +672,9 @@ static void tarea_control(void)
 /* =====================================================
  * Salida de potencia al calentador
  * ===================================================== */
-static void calentador_set_pwm(float32_t pwm)
-{
+static void calentador_set_pwm(float32_t pwm){
+
+
 	if (pwm < PWM_MIN) {
 		pwm = PWM_MIN;
 	} else if (pwm > PWM_MAX) {
