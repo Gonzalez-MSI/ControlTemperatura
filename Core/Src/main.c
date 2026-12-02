@@ -425,6 +425,15 @@ static void iniciar_display(){
 	ST7735_WriteString(pos_letra_unidad_x, pos_valor_obj_y, "C", Font_11x18, ST7735_YELLOW, ST7735_BLACK);
 }
 
+/**
+ * @brief Inicialización y configuración del sensor ds18b20
+ *
+ * Asigna el pin correspondiente para la señal de datos del sensor
+ * ds18b20, así como el temporizador de interrupción que emplea
+ * el driver ONE-WIRE para gestionar los comandos de funcionamiento
+ *
+ * @param sensor Instancia del sensor ds18b20
+ */
 static void iniciar_sensor(ds18b20_t *sensor){
 
 	ow_init_t ow_init_struct = {
@@ -452,6 +461,20 @@ static void iniciar_sensor(ds18b20_t *sensor){
 	while (ds18b20_is_busy(sensor));
 }
 
+/**
+ * @brief Proceso de activación/desactivación del sistema mediante botón
+ *
+ * Comprueba si el botón de activación del sistema ha sido presionado.
+ *
+ * - Si el botón no se ha presionado, se termina la comprobación
+ *
+ * - Si se detecta una pulsación, se comprueba si fue realizada por el usuario
+ * mediante el filtro de antirrebote, si no han pasado más de 300ms a partir de
+ * la última pulsación se descarta y se finaliza el chequeo.
+ *
+ * - Si se detecta una pulsación legítima, se guarda el instante de tiempo en que se
+ * produjo esta misma y se activa o desactiva el sistema.
+ */
 static void tarea_boton(uint32_t tiempo_actual)
 {
 	static uint32_t ultima_pulsacion = 0;	// antirrebote
@@ -479,6 +502,25 @@ static void tarea_boton(uint32_t tiempo_actual)
 	}
 }
 
+/**
+ * @brief Máquina de estados para la operación del sensor de temperatura
+ *
+ * - Comprueba si ha transcurrido 1s entre el tiempo actual y la última petición
+ * de lectura de temperatura
+ *
+ * - Si ha transcurrido un periodo de muestreo y el sensor se encuentra libre,
+ * se solicita una nueva conversión de temperatura mediante el ADC de 12 bits
+ * integrado en el sensor y se establece el estado de la
+ * máquina de estados en CONVIRTIENDO.
+ *
+ * - Si el sensor ha terminado de realizar la conversión, se envía el comando para
+ * leer la conversión realizada que se encuentra en la memoria del sensor y se
+ * establece el estado de la máquina de estados en LEYENDO.
+ *
+ * - Si el sensor ha terminado de leer la lectura de temperatura en memoria, se
+ * ejecuta la función para procesar la información y se establece el estado de la
+ * máquina de estados en REPOSO para mantenerse a la espera de una nueva solicitud.
+ */
 static bool tarea_sensor(uint32_t tiempo_actual){
 
 	static uint32_t tiempo_ultima_conversion = 0;
