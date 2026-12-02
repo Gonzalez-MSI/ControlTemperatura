@@ -60,8 +60,8 @@ static sensor_state_t sensor_state = SENSOR_REPOSO;
 
 /* --- Filtros  --- */
 #define ALPHA_FILTRO_PI 0.33f
-#define ALPHA_FILTRO_TEMP_D 0.65f
-#define ALPHA_FILTRO_DT 0.40f
+#define ALPHA_TEMPERATURA_RAPIDA 0.65f
+#define ALPHA_PENDIENTE 0.40f
 
 /* --- Controlador --- */
 #define KP_INIT 8.0f
@@ -121,7 +121,7 @@ extern DMA_HandleTypeDef hdma_usart3_rx;
 uint8_t hc05_rx_buffer[32];
 
 volatile bool telemetria_libre = true;			// Estado del canal de comunicacion de la telemetria
-volatile bool ow_operacion_completa = false;	// El driver del sensor terminó una operacion
+volatile bool ow_operacion_completa = false;	// El driver del sensor terminó de leer la temperatura
 bool primera_medicion_valida = false;			// Estado de la primera medicion valida
 
 volatile float32_t temperatura_objetivo = 0.0f;		// Temperatura objetivo
@@ -136,9 +136,9 @@ float32_t Ki = KI_INIT;
 float32_t Kd = KD_INIT;
 
 volatile float32_t integral_acumulada = 0.0f;
-float32_t temperatura_para_derivar_anterior = 0.0f;
-float32_t temperatura_para_derivar = 0.0f;
-float32_t dt_filtrado = 0.0f;
+float32_t temperatura_rapida_previa = 0.0f;
+float32_t temperatura_rapida = 0.0f;
+float32_t pendiente_filtrada = 0.0f;
 float32_t pwm_aplicado = 0.0f;
 /* USER CODE END PV */
 
@@ -563,49 +563,110 @@ static bool tarea_sensor(uint32_t tiempo_actual){
 	return false;
 }
 
-/* =====================================================
- * Lectura del sensor y filtrado
- * ===================================================== */
+/**
+ * @brief Almacena, convierte, y procesa la lectura en grados centígrados del sensor
+ * de temperatura.
+ *
+ * -Almacena en una variable de tipo entero el valor de temperatura
+ * (e.g. 1025 = 10.25°C)
+ *
+ * - Convierte la temperatura entera a decimal dividiendo por 100.0 y la
+ * almacena en una variable de tipo flotante.
+ *
+ * - Si aún no se realizaba la primera medición válida se realiza la comprobación
+ * para saber si ya ha sido realizada. En caso de que la temperatura sea válida, se
+ * inicializan todas las variables que almacenan copias de la temperatura, con la
+ * temperatura actual y se establece como verdadera la bandera de primera medición.
+ *
+ * - Si la primera medición ya había sido realizada, se aplica un filtro de
+ * promedio móvil exponencial (EMA) que suaviza el ruido para la temperatura que se
+ * envía al control PI y a la pantalla.
+ *
+ * - Se mantiene una segunda versión de la temperatura, filtrada con un EMA más
+ * rápido, que alimenta la acción derivativa. Sobre ella se calcula la
+ * velocidad de cambio de la temperatura y se filtra una segunda vez para atenuar el
+ * ruido que amplifica la derivación [sqrt(2)]. El resultado se utiliza para
+ * calcular la acción derivativa corrrespondiente, la cual permite frenar la
+ * velocidad de respuesta del sistema para evitar sobreimpulso.
+ *
+ */
 static void procesar_muestra(void)
 {
 	int16_t temperatura_cruda = ds18b20_read_c(&ds18_sensor);
 	temperatura_actual = (float32_t)temperatura_cruda / 100.0f;
 
 	// Primera lectura valida
-	if (primera_medicion_valida == 0) {
+	if (primera_medicion_valida == false) {
 
 		if (temperatura_actual != TEMP_ENCENDIDO_SENSOR
 				&& temperatura_actual != TEMP_INVALIDA_CERO) {
 
 			temperatura_filtrada = temperatura_actual;
-			temperatura_para_derivar = temperatura_actual;
-			temperatura_para_derivar_anterior = temperatura_actual;
-			primera_medicion_valida = 1;
+
+			// Inicializar el derivador la primera medida
+			temperatura_rapida = temperatura_actual;
+			temperatura_rapida_previa = temperatura_actual;
+			pendiente_filtrada = 0.0f;
+
+			primera_medicion_valida = true;
 		}
 
 	} else {
 
-		// Filtro de la temperatura para el PI y el display
+		// Filtro de la temperatura para el control PI y el display
 		temperatura_filtrada = ALPHA_FILTRO_PI * temperatura_actual
 				+ (1.0f - ALPHA_FILTRO_PI) * temperatura_filtrada;
 	}
 
-	// Filtro de la temperatura que alimenta la accion derivativa
-	temperatura_para_derivar = ALPHA_FILTRO_TEMP_D * temperatura_actual
-			+ (1.0f - ALPHA_FILTRO_TEMP_D) * temperatura_para_derivar;
+	// Filtro de la temperatura para el derivador
+	temperatura_rapida = ALPHA_TEMPERATURA_RAPIDA * temperatura_actual
+			+ (1.0f - ALPHA_TEMPERATURA_RAPIDA) * temperatura_rapida;
+
+	// Cálculo de la velocidad de cambio de la temperatura
+	float32_t pendiente_cruda = temperatura_rapida - temperatura_rapida_previa;
+
+	// Filtro de la velocidad de cambio de la temperatura
+	pendiente_filtrada = ALPHA_PENDIENTE * pendiente_cruda
+			+ (1.0f - ALPHA_PENDIENTE) * pendiente_filtrada;
+
+	temperatura_rapida_previa = temperatura_rapida;
 }
 
-/* =====================================================
- * Controlador PI-D
- * ===================================================== */
+/**
+ * @brief Reinicio de las variables empleadas por el control PI-D
+ *
+ * Permite reiniciar las variables correspondientes al
+ * acumulador de error integral, la velocidad de cambio
+ * de la temperatura, y las variables que tienen la copia de la
+ * temperatura para alimentar la acción derivativa.
+ */
 static void controlador_reset(void)
 {
 	integral_acumulada = 0.0f;
-	dt_filtrado = 0.0f;
-	temperatura_para_derivar = temperatura_actual;
-	temperatura_para_derivar_anterior = temperatura_para_derivar;
+	pendiente_filtrada = 0.0f;
+	temperatura_rapida = temperatura_actual;
+	temperatura_rapida_previa = temperatura_rapida;
 }
 
+
+/**
+ *
+ * @brief Implementación del controlador PI-D
+ *
+ * - Calcula el error entre la temperatura objetivo y la temperatura actual filtrada
+ *
+ * - Calcula la acción proporcional
+ *
+ * - Calcula la acción integral mediante una banda de integración
+ *
+ * - Calcula la acción derivativa
+ *
+ * - Calcula la señal de control como control = P + I - D
+ *
+ * - Implementa la lógica para mantener el la señal de control dentro de los
+ * límites físicos del PWM (0 a 100%) y evitar que se acumule el error integral
+ * cuando el actuador está saturado.
+ */
 static void tarea_control(void)
 {
 	if (!sistema_activo) {
@@ -620,18 +681,6 @@ static void tarea_control(void)
 	// Accion proporcional
 	float32_t P = Kp * error;
 
-	// Acción derivativa sobre la medida
-	/*
-	 *
-	 */
-	// Pendiente de la temperatura en el último periodo de muestreo
-	float32_t dt_crudo = temperatura_para_derivar - temperatura_para_derivar_anterior;
-
-	// Filtrado de la pendiente para reducir el ruido amplificado por Kd
-	dt_filtrado = ALPHA_FILTRO_DT * dt_crudo + (1.0f - ALPHA_FILTRO_DT) * dt_filtrado;
-
-	temperatura_para_derivar_anterior = temperatura_para_derivar;
-	float32_t D = Kd * dt_filtrado;
 
 	// Accion integral con banda de integracion
 	/*
@@ -672,10 +721,16 @@ static void tarea_control(void)
 	}
 
 	float32_t I = Ki * integral_candidata;
+
+	// Cálculo de la acción derivativa
+	float32_t D = Kd * pendiente_filtrada;
+
+
+	// Cálculo de la señal de control
 	float32_t control_pwm = P + I - D;
 
 	/* --------------------------------------
-	 * Mecanismo de anti-saturación del actuador
+	 * Lógica de anti-saturación del actuador
 	 *
 	 * -Limitar la señal de control
 	 *  pwm a los limites fisicos del actuador, 0 a 100 %.
