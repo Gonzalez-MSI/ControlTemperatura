@@ -77,25 +77,25 @@ static sensor_state_t sensor_state = SENSOR_REPOSO;
 
 /* --- Display ST7735: posiciones en pixeles --- */
 /* Filas (Y) */
-#define UI_TITLE_Y            5    /* titulo "Monitor de control"   */
-#define UI_SEPARATOR_Y       16    /* linea amarilla bajo el titulo */
-#define UI_LABEL_TEMP_Y      26    /* etiqueta "Temperatura:"       */
-#define UI_VALUE_TEMP_Y      49    /* valor de temperatura          */
-#define UI_LABEL_TARGET_Y    73    /* etiqueta "Objetivo:"          */
-#define UI_VALUE_TARGET_Y    93    /* valor de temperatura objetivo */
-#define UI_STATUS_Y         115    /* linea de estado On/Off        */
+#define pos_titulo_y          5  /* titulo "Monitor de control"   */
+#define pos_separador_y      16  /* linea amarilla bajo el titulo */
+#define pos_etiqueta_temp_y  26  /* etiqueta "Temperatura:"       */
+#define pos_valor_temp_y     49  /* valor de temperatura          */
+#define pos_etiqueta_obj_y   73  /* etiqueta "Objetivo:"          */
+#define pos_valor_obj_y      93  /* valor de temperatura objetivo */
+#define pos_estado_y        115  /* linea de estado On/Off        */
 
 /* Columnas (X) */
-#define UI_LEFT_X             0    /* etiquetas y estado            */
-#define UI_TITLE_X           15    /* titulo                        */
-#define UI_VALUE_X           33    /* valores numericos             */
-#define UI_UNIT_MARK_X      110    /* marca de la unidad            */
-#define UI_UNIT_CHAR_X      112    /* letra "C"                     */
+#define pos_izquierda_x       0  /* etiquetas y estado            */
+#define pos_titulo_x         15  /* titulo                        */
+#define pos_valor_x          33  /* valores numericos             */
+#define pos_marca_unidad_x  110  /* marca de la unidad            */
+#define pos_letra_unidad_x  112  /* letra "C"                     */
 
 /* Tamanos */
-#define UI_SEPARATOR_H        1    /* grosor de la linea separadora */
-#define UI_UNIT_MARK_W        3    /* ancho de la marca de unidad   */
-#define UI_UNIT_MARK_H        2    /* alto de la marca de unidad    */
+#define grosor_separador      1  /* grosor de la linea separadora */
+#define ancho_marca_unidad    3  /* ancho de la marca de unidad   */
+#define alto_marca_unidad     2  /* alto de la marca de unidad    */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -413,16 +413,16 @@ static void iniciar_display(){
 
 	ST7735_Init();
 	ST7735_FillScreenFast(ST7735_BLACK);
-	ST7735_WriteString(UI_TITLE_X, UI_TITLE_Y, screen_buffer, Font_7x10, ST7735_WHITE, ST7735_BLACK);
-	ST7735_FillRectangleFast(UI_LEFT_X, UI_SEPARATOR_Y, ST7735_WIDTH, UI_SEPARATOR_H, ST7735_YELLOW);
+	ST7735_WriteString(pos_titulo_x, pos_titulo_y, screen_buffer, Font_7x10, ST7735_WHITE, ST7735_BLACK);
+	ST7735_FillRectangleFast(pos_izquierda_x, pos_separador_y, ST7735_WIDTH, grosor_separador, ST7735_YELLOW);
 
-	ST7735_WriteString(UI_LEFT_X, UI_LABEL_TEMP_Y, "Temperatura:", Font_11x18, ST7735_CYAN, ST7735_BLACK);
-	ST7735_FillRectangleFast(UI_UNIT_MARK_X, UI_VALUE_TEMP_Y, UI_UNIT_MARK_W, UI_UNIT_MARK_H, ST7735_YELLOW);
-	ST7735_WriteString(UI_UNIT_CHAR_X, UI_VALUE_TEMP_Y, "C", Font_11x18, ST7735_CYAN, ST7735_BLACK);
+	ST7735_WriteString(pos_izquierda_x, pos_etiqueta_temp_y, "Temperatura:", Font_11x18, ST7735_CYAN, ST7735_BLACK);
+	ST7735_FillRectangleFast(pos_marca_unidad_x, pos_valor_temp_y, ancho_marca_unidad, alto_marca_unidad, ST7735_YELLOW);
+	ST7735_WriteString(pos_letra_unidad_x, pos_valor_temp_y, "C", Font_11x18, ST7735_CYAN, ST7735_BLACK);
 
-	ST7735_WriteString(UI_LEFT_X, UI_LABEL_TARGET_Y, "Objetivo:", Font_11x18, ST7735_YELLOW, ST7735_BLACK);
-	ST7735_FillRectangleFast(UI_UNIT_MARK_X, UI_VALUE_TARGET_Y, UI_UNIT_MARK_W, UI_UNIT_MARK_H, ST7735_YELLOW);
-	ST7735_WriteString(UI_UNIT_CHAR_X, UI_VALUE_TARGET_Y, "C", Font_11x18, ST7735_YELLOW, ST7735_BLACK);
+	ST7735_WriteString(pos_izquierda_x, pos_etiqueta_obj_y, "Objetivo:", Font_11x18, ST7735_YELLOW, ST7735_BLACK);
+	ST7735_FillRectangleFast(pos_marca_unidad_x, pos_valor_obj_y, ancho_marca_unidad, alto_marca_unidad, ST7735_YELLOW);
+	ST7735_WriteString(pos_letra_unidad_x, pos_valor_obj_y, "C", Font_11x18, ST7735_YELLOW, ST7735_BLACK);
 }
 
 static void iniciar_sensor(ds18b20_t *sensor){
@@ -675,19 +675,19 @@ static void tarea_pantalla(void)
 	if (sistema_activo) {
 
 		snprintf(txt_ctrl_state, sizeof(txt_ctrl_state), "On(PWM: %.2f)           ", pwm_aplicado);
-		ST7735_WriteString(UI_LEFT_X, UI_STATUS_Y, txt_ctrl_state,
+		ST7735_WriteString(pos_izquierda_x, pos_estado_y, txt_ctrl_state,
 				Font_7x10, ST7735_GREEN, ST7735_BLACK);
 
 	} else {
 
 		snprintf(txt_ctrl_state, sizeof(txt_ctrl_state), "Off            ");
-		ST7735_WriteString(UI_LEFT_X, UI_STATUS_Y, txt_ctrl_state,
+		ST7735_WriteString(pos_izquierda_x, pos_estado_y, txt_ctrl_state,
 				Font_7x10, ST7735_RED, ST7735_BLACK);
 	}
 
-	ST7735_WriteString(UI_VALUE_X, UI_VALUE_TEMP_Y, txt_tempC,
+	ST7735_WriteString(pos_valor_x, pos_valor_temp_y, txt_tempC,
 			Font_11x18, ST7735_WHITE, ST7735_BLACK);
-	ST7735_WriteString(UI_VALUE_X, UI_VALUE_TARGET_Y, txt_targetT,
+	ST7735_WriteString(pos_valor_x, pos_valor_obj_y, txt_targetT,
 			Font_11x18, ST7735_WHITE, ST7735_BLACK);
 }
 /* USER CODE END 4 */
